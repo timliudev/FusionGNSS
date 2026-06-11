@@ -194,6 +194,9 @@ private fun SettingsCard(s: AppSettings, enabled: Boolean, onChange: (AppSetting
             ToggleRow("Use FSensor Kalman orientation", s.useFSensor, enabled) {
                 onChange(s.copy(useFSensor = it))
             }
+            ToggleRow("Raw GPS provider (skip Fused)", s.useGpsProvider, enabled) {
+                onChange(s.copy(useGpsProvider = it))
+            }
             HorizontalDivider()
             Text("Sentences: GGA + RMC always", style = MaterialTheme.typography.bodySmall)
             ToggleRow("Send VTG", s.sendVtg, enabled) { onChange(s.copy(sendVtg = it)) }

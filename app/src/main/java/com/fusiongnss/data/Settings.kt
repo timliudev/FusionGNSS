@@ -16,6 +16,7 @@ data class AppSettings(
     val outputRateHz: Int = 10,        // 1..25
     val logToFile: Boolean = false,
     val useFSensor: Boolean = false,   // KalebKE/FSensor Kalman orientation instead of ROTATION_VECTOR
+    val useGpsProvider: Boolean = false, // raw LocationManager GPS_PROVIDER instead of FusedLocationProvider
     val sendVtg: Boolean = false,
     val sendGsa: Boolean = false,
 )
@@ -27,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val RATE = intPreferencesKey("rate_hz")
         val LOG = booleanPreferencesKey("log_to_file")
         val FSENSOR = booleanPreferencesKey("use_fsensor")
+        val GPS_PROVIDER = booleanPreferencesKey("use_gps_provider")
         val VTG = booleanPreferencesKey("send_vtg")
         val GSA = booleanPreferencesKey("send_gsa")
     }
@@ -38,6 +40,7 @@ class SettingsRepository(private val context: Context) {
             outputRateHz = (p[K.RATE] ?: 10).coerceIn(1, 25),
             logToFile = p[K.LOG] ?: false,
             useFSensor = p[K.FSENSOR] ?: false,
+            useGpsProvider = p[K.GPS_PROVIDER] ?: false,
             sendVtg = p[K.VTG] ?: false,
             sendGsa = p[K.GSA] ?: false,
         )
@@ -50,6 +53,7 @@ class SettingsRepository(private val context: Context) {
             p[K.RATE] = s.outputRateHz
             p[K.LOG] = s.logToFile
             p[K.FSENSOR] = s.useFSensor
+            p[K.GPS_PROVIDER] = s.useGpsProvider
             p[K.VTG] = s.sendVtg
             p[K.GSA] = s.sendGsa
         }

@@ -48,6 +48,7 @@ NED via ROTATION_VECTOR or FSensor orientation          ▼
 | Localhost only | on | off = bind 0.0.0.0 |
 | Log NMEA to file | off | `Android/data/com.fusiongnss/files/logs/` |
 | FSensor orientation | off | uses KalebKE/FSensor Kalman fusion |
+| Raw GPS provider | off | `LocationManager.GPS_PROVIDER` instead of Fused (no smoothing, lowest GNSS latency) |
 | VTG / GSA | off | GGA + RMC are always sent |
 
 ## Build
@@ -59,6 +60,8 @@ Compose Material 3, Play Services Location. FSensor comes from JitPack — if th
 
 ## Notes / known limitations
 
+- NMEA timestamps are GNSS UTC (from `Location.time`), extrapolated between fixes with
+  the monotonic clock — independent of the phone's wall clock.
 - NMEA lat/lon uses 4 decimal minute digits (~0.2 m). RaceChrono accepts this fine.
 - HDOP in GGA is synthesized from UKF position covariance, not true DOP.
 - Disable battery optimization for the app for long sessions.

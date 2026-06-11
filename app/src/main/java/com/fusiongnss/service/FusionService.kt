@@ -111,7 +111,7 @@ class FusionService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fusiongnss:fusion")
             .apply { acquire() }
 
-        val eng = FusionEngine(this, settings.useFSensor)
+        val eng = FusionEngine(this, settings.useFSensor, settings.useGpsProvider)
         engine = eng
         eng.start()
         tcpServer.start(settings.localhostOnly, settings.port)
@@ -129,9 +129,11 @@ class FusionService : Service() {
             while (_running.value) {
                 val s = eng.state.value
                 if (s.hasFix) {
+                    // Stamp with GNSS UTC extrapolated by the monotonic clock, not system time
+                    val t = eng.utcNowMs()
                     val sb = StringBuilder()
-                    sb.append(NmeaEncoder.gga(s.copy(timeMs = System.currentTimeMillis())))
-                    sb.append(NmeaEncoder.rmc(s.copy(timeMs = System.currentTimeMillis())))
+                    sb.append(NmeaEncoder.gga(s.copy(timeMs = t)))
+                    sb.append(NmeaEncoder.rmc(s.copy(timeMs = t)))
                     if (settings.sendVtg) sb.append(NmeaEncoder.vtg(s))
                     if (settings.sendGsa) sb.append(NmeaEncoder.gsa(s))
                     val out = sb.toString()

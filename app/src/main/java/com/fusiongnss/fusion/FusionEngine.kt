@@ -8,9 +8,11 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.GnssStatus
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -50,6 +52,7 @@ data class FusionState(
 class FusionEngine(
     private val context: Context,
     useFSensor: Boolean,
+    private val useGpsProvider: Boolean, // raw LocationManager GPS_PROVIDER instead of Fused
 ) : SensorEventListener {
 
     private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -97,6 +100,18 @@ class FusionEngine(
         }
     }
 
+    private val gpsListener = LocationListener { loc -> onGnss(loc) }
+
+    // GNSS time anchor: NMEA timestamps are GNSS UTC, extrapolated with the monotonic
+    // clock between fixes (System.currentTimeMillis() can drift / be user-set).
+    @Volatile private var gnssUtcAtFixMs = 0L
+    @Volatile private var elapsedAtFixMs = 0L
+
+    /** Current UTC time per the GNSS clock; falls back to system time before first fix. */
+    fun utcNowMs(): Long =
+        if (gnssUtcAtFixMs == 0L) System.currentTimeMillis()
+        else gnssUtcAtFixMs + (SystemClock.elapsedRealtime() - elapsedAtFixMs)
+
     @SuppressLint("MissingPermission")
     fun start() {
         orientation.start()
@@ -106,17 +121,23 @@ class FusionEngine(
         sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
         }
-        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 200L)
-            .setMinUpdateIntervalMillis(0L)
-            .build()
-        fused.requestLocationUpdates(req, locationCallback, thread.looper)
+        if (useGpsProvider) {
+            // Raw chipset fixes, no Fused smoothing — lowest latency, exactly what the HAL gives
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, gpsListener, thread.looper)
+        } else {
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 200L)
+                .setMinUpdateIntervalMillis(0L)
+                .build()
+            fused.requestLocationUpdates(req, locationCallback, thread.looper)
+        }
         lm.registerGnssStatusCallback(gnssStatusCallback, handler)
     }
 
     fun stop() {
         orientation.stop()
         sm.unregisterListener(this)
-        fused.removeLocationUpdates(locationCallback)
+        if (useGpsProvider) lm.removeUpdates(gpsListener)
+        else fused.removeLocationUpdates(locationCallback)
         lm.unregisterGnssStatusCallback(gnssStatusCallback)
         thread.quitSafely()
     }
@@ -157,6 +178,11 @@ class FusionEngine(
     }
 
     private fun onGnss(loc: Location) {
+        // Anchor NMEA time to the GNSS clock
+        if (loc.time > 0) {
+            gnssUtcAtFixMs = loc.time
+            elapsedAtFixMs = loc.elapsedRealtimeNanos / 1_000_000
+        }
         val g = geo ?: Geo(loc.latitude, loc.longitude, loc.altitude).also {
             geo = it
             ukf.reset(
@@ -222,7 +248,7 @@ class FusionEngine(
             mountCalibrated = calibrator.calibrated,
             mountProgress = calibrator.progress,
             imuRateHz = imuRate, gnssRateHz = gnssRate,
-            timeMs = System.currentTimeMillis(),
+            timeMs = utcNowMs(),
         )
     }
 }
