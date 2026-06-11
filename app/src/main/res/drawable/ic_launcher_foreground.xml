@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Simple satellite/crosshair mark -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30a24,24 0 1,0 0.01,0zM54,38a16,16 0 1,1 -0.01,0zM52,18h4v10h-4zM52,80h4v10h-4zM18,52h10v4h-10zM80,52h10v4h-10z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,48a6,6 0 1,0 0.01,0z" />
+</vector>
