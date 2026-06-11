@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.fusiongnss"
-    compileSdk = 36
+    compileSdk = 37 // required by androidx.core 1.19.0
 
     defaultConfig {
         applicationId = "com.fusiongnss"
