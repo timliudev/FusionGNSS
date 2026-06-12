@@ -126,6 +126,7 @@ class FusionService : Service() {
             var sent = 0
             var windowStart = System.currentTimeMillis()
             var lastNotif = 0L
+            var nextTick = android.os.SystemClock.elapsedRealtime()
             while (_running.value) {
                 val s = eng.state.value
                 if (s.hasFix) {
@@ -150,7 +151,10 @@ class FusionService : Service() {
                     lastNotif = now
                     updateNotification(s)
                 }
-                delay(periodMs)
+                // Absolute-deadline scheduling: one late tick doesn't shift the cadence
+                nextTick += periodMs
+                val wait = nextTick - android.os.SystemClock.elapsedRealtime()
+                if (wait > 0) delay(wait) else nextTick = android.os.SystemClock.elapsedRealtime()
             }
         }
     }

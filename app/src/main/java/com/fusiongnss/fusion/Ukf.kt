@@ -100,6 +100,37 @@ class Ukf {
     }
 
     /**
+     * Zero-velocity update (ZUPT): pseudo-measurement v = 0 while stationary, which
+     * stops accelerometer bias from integrating into position drift at standstill.
+     */
+    fun zupt(rVel: Double = 0.01) {
+        val pts = sigmaPoints()
+        val m = 3
+        val zPred = Mat(m, 1)
+        for (i in pts.indices) for (r in 0 until m) zPred[r, 0] += wm[i] * pts[i][r + 3, 0]
+        val r = Mat.eye(m, rVel)
+        val pzz = r.copy()
+        val pxz = Mat(N, m)
+        for (i in pts.indices) {
+            val dz = Mat(m, 1)
+            for (k in 0 until m) dz[k, 0] = pts[i][k + 3, 0] - zPred[k, 0]
+            val dx = pts[i] - x
+            val dzz = dz * dz.t()
+            val dxz = dx * dz.t()
+            for (k in 0 until m * m) pzz.a[k] += wc[i] * dzz.a[k]
+            for (k in 0 until N * m) pxz.a[k] += wc[i] * dxz.a[k]
+        }
+        val k = pzz.t().solve(pxz.t()).t()
+        val innov = Mat(m, 1)
+        for (i in 0 until m) innov[i, 0] = -zPred[i, 0]
+        x = x + k * innov
+        p = p - k * pzz * k.t()
+        for (i in 0 until N) for (j in i + 1 until N) {
+            val v = 0.5 * (p[i, j] + p[j, i]); p[i, j] = v; p[j, i] = v
+        }
+    }
+
+    /**
      * GNSS update. Measurement z = [pN, pE, pD, vN, vE, vD]; rPos/rVel are variances.
      * Measurement model is identity over the state (loosely-coupled), run through the
      * unscented transform.

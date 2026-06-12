@@ -82,6 +82,19 @@ class FusionEngine(
     private var geoidSep = 0.0
     private var lastLinDev = DoubleArray(3)
 
+    // Stationary detection + accel bias estimation (fixes standstill drift):
+    // TYPE_LINEAR_ACCELERATION has a residual bias that integrates into position.
+    private val accBiasNed = DoubleArray(3)
+    private var accPeak = 0.0            // decaying peak of accel magnitude
+    @Volatile private var stationary = false
+    private var lastZuptNs = 0L
+
+    // Output smoothing (fixes the visible snap when a GNSS update corrects IMU drift):
+    // published position chases the UKF state with a rate-limited first-order tracker.
+    private val smPos = DoubleArray(3)
+    private var smInit = false
+    private var smLastNs = 0L
+
     // rate measurement
     private var imuCount = 0; private var imuRate = 0.0; private var imuWindowStart = 0L
     private var gnssCount = 0; private var gnssRate = 0.0; private var gnssWindowStart = 0L
@@ -160,10 +173,33 @@ class FusionEngine(
             val dt = (now - lastImuNs) * 1e-9
             // Device frame -> world ENU via rotation matrix, then ENU -> NED
             val ax = e.values[0]; val ay = e.values[1]; val az = e.values[2]
-            val east = rotMat[0] * ax + rotMat[1] * ay + rotMat[2] * az
-            val north = rotMat[3] * ax + rotMat[4] * ay + rotMat[5] * az
-            val up = rotMat[6] * ax + rotMat[7] * ay + rotMat[8] * az
-            ukf.predict(doubleArrayOf(north.toDouble(), east.toDouble(), -up.toDouble()), dt)
+            val east = (rotMat[0] * ax + rotMat[1] * ay + rotMat[2] * az).toDouble()
+            val north = (rotMat[3] * ax + rotMat[4] * ay + rotMat[5] * az).toDouble()
+            val up = (rotMat[6] * ax + rotMat[7] * ay + rotMat[8] * az).toDouble()
+
+            // Decaying peak of accel magnitude over ~1 s for stationary detection
+            val mag = sqrt(ax * ax + ay * ay + az * az).toDouble()
+            accPeak = maxOf(mag, accPeak * (1.0 - dt))
+            stationary = accPeak < 0.4 && lastGnssSpeed < 0.7
+
+            val acc = doubleArrayOf(
+                north - accBiasNed[0], east - accBiasNed[1], -up - accBiasNed[2]
+            )
+            if (stationary) {
+                // Learn the residual accel bias while we know true accel is zero
+                val k = (dt / 2.0).coerceAtMost(0.05) // ~2 s time constant
+                accBiasNed[0] += k * (north - accBiasNed[0])
+                accBiasNed[1] += k * (east - accBiasNed[1])
+                accBiasNed[2] += k * (-up - accBiasNed[2])
+                ukf.predict(doubleArrayOf(0.0, 0.0, 0.0), dt)
+                // ZUPT every ~250 ms pins velocity to zero
+                if (now - lastZuptNs > 250_000_000L) {
+                    ukf.zupt()
+                    lastZuptNs = now
+                }
+            } else {
+                ukf.predict(acc, dt)
+            }
             publish()
         }
         lastLinDev = doubleArrayOf(e.values[0].toDouble(), e.values[1].toDouble(), e.values[2].toDouble())
@@ -230,10 +266,39 @@ class FusionEngine(
     private fun publish() {
         val g = geo ?: return
         val x = ukf.x
-        val lla = g.toLla(x[0, 0], x[1, 0], x[2, 0])
         val vn = x[3, 0]; val ve = x[4, 0]
-        val speed = sqrt(vn * vn + ve * ve)
-        if (speed > 1.0) lastCourse = (Math.toDegrees(atan2(ve, vn)) + 360.0) % 360.0
+        var speed = sqrt(vn * vn + ve * ve)
+        if (stationary) speed = 0.0
+
+        // Rate-limited tracker: chases the UKF state smoothly instead of reproducing
+        // the discontinuity when a GNSS update yanks the drifted IMU state back.
+        val nowNs = lastImuNs
+        val dt = if (smLastNs == 0L) 0.0 else ((nowNs - smLastNs) * 1e-9).coerceIn(0.0, 0.5)
+        smLastNs = nowNs
+        if (!smInit) {
+            smPos[0] = x[0, 0]; smPos[1] = x[1, 0]; smPos[2] = x[2, 0]
+            smInit = true
+        } else if (!stationary) {
+            val k = if (dt <= 0.0) 0.0 else 1.0 - kotlin.math.exp(-dt / 0.25) // tau 250 ms
+            var cn = (x[0, 0] - smPos[0]) * k
+            var ce = (x[1, 0] - smPos[1]) * k
+            val cd = (x[2, 0] - smPos[2]) * k
+            // Never step further than physically plausible in one tick
+            val maxStep = (speed + 5.0) * dt + 0.02
+            val cm = sqrt(cn * cn + ce * ce)
+            if (cm > maxStep) { cn *= maxStep / cm; ce *= maxStep / cm }
+            smPos[0] += cn; smPos[1] += ce; smPos[2] += cd
+        }
+        val lla = g.toLla(smPos[0], smPos[1], smPos[2])
+
+        // Course: only trust the velocity direction when actually moving, and slew
+        // toward it instead of jumping (low-speed atan2 noise made headings spin).
+        if (!stationary && speed > 1.5) {
+            val target = (Math.toDegrees(atan2(ve, vn)) + 360.0) % 360.0
+            val diff = ((target - lastCourse + 540.0) % 360.0) - 180.0
+            val blend = (speed / 8.0).coerceIn(0.2, 1.0) * 0.5
+            lastCourse = (lastCourse + blend * diff + 360.0) % 360.0
+        }
         val gVeh = calibrator.toVehicle(lastLinDev)
         _state.value = FusionState(
             hasFix = true,
