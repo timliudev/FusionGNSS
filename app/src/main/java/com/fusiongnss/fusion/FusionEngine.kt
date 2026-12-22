@@ -77,6 +77,7 @@ class FusionEngine(
     private val rotMat = FloatArray(9)
     private var sensorClockSkewNs: Long? = null
     private var lastGnssSpeed: Double? = null
+    private var lastBearing: Double? = null
     private var lastGnssTimeMs = 0L
     private var satsUsed = 0
     private var declinationSet = false
@@ -159,7 +160,7 @@ class FusionEngine(
         thread.quitSafely()
     }
 
-    fun resetMountCalibration() = calibrator.resetForward()
+    fun resetMountCalibration() { handler.post { calibrator.resetForward() } }
 
     override fun onSensorChanged(e: SensorEvent) {
         when (e.sensor.type) {
@@ -180,6 +181,7 @@ class FusionEngine(
                 .also { sensorClockSkewNs = it }
         lastLinDev = doubleArrayOf(e.values[0].toDouble(), e.values[1].toDouble(), e.values[2].toDouble())
         if (orientation.getRotationMatrix(rotMat)) {
+            calibrator.onUp(rotMat[6].toDouble(), rotMat[7].toDouble(), rotMat[8].toDouble())
             core.onImu(e.timestamp + skew, lastLinDev[0], lastLinDev[1], lastLinDev[2], rotMat)
             publish()
         }
@@ -206,13 +208,14 @@ class FusionEngine(
             declinationSet = true
         }
         val speed = if (loc.hasSpeed()) loc.speed.toDouble() else null
+        val bearing = if (loc.hasBearing()) loc.bearing.toDouble() else null
         core.onGnss(
             GnssFix(
                 tNs = loc.elapsedRealtimeNanos,
                 lat = loc.latitude, lon = loc.longitude,
                 alt = if (loc.hasAltitude()) loc.altitude else null,
                 speed = speed,
-                bearing = if (loc.hasBearing()) loc.bearing.toDouble() else null,
+                bearing = bearing,
                 accH = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
                 accV = if (loc.hasVerticalAccuracy()) loc.verticalAccuracyMeters.toDouble() else null,
                 accSpeed = if (loc.hasSpeedAccuracy()) loc.speedAccuracyMetersPerSecond.toDouble() else null,
@@ -225,9 +228,14 @@ class FusionEngine(
         val prev = lastGnssSpeed
         if (speed != null && prev != null) {
             val dts = (tMs - lastGnssTimeMs) / 1000.0
-            if (dts in 0.05..3.0) calibrator.onLongitudinalSample((speed - prev) / dts, lastLinDev)
+            if (dts in 0.05..3.0) {
+                val turn = if (bearing != null && lastBearing != null)
+                    Math.toRadians((bearing - lastBearing!! + 540.0) % 360.0 - 180.0) else 0.0
+                calibrator.onLongitudinalSample((speed - prev) / dts, lastLinDev, speed * turn / dts)
+            }
         }
         lastGnssSpeed = speed
+        lastBearing = bearing
         lastGnssTimeMs = tMs
 
         gnssCount++

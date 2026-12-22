@@ -23,9 +23,9 @@ NED via ROTATION_VECTOR or FSensor orientation          ▼
   positions move with real vehicle dynamics (important for lap timing).
 - Runs as a **foreground service** (location type, partial wakelock); the notification
   shows the output rate and current position.
-- **Mount auto-calibration**: gravity low-pass gives the phone's "down"; correlating
-  device acceleration with GNSS speed changes during one firm brake/accel gives
-  "forward". After that the app reports vehicle-frame long/lat G and motorcycle lean
+- **Mount auto-calibration**: the orientation sensor gives the phone's "down"; correlating
+  device acceleration with GNSS speed changes during firm braking/acceleration in a
+  straight line gives "forward". After that the app reports vehicle-frame long/lat G and motorcycle lean
   angle regardless of how the phone is mounted. The UKF itself is mount-independent
   (accel is rotated to NED with the orientation sensor).
 - **FSensor option**: toggle to use [KalebKE/FSensor](https://github.com/KalebKE/FSensor)

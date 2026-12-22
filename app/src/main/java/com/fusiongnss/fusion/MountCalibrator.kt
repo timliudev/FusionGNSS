@@ -1,7 +1,6 @@
 package com.fusiongnss.fusion
 
 import kotlin.math.abs
-import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
@@ -10,8 +9,10 @@ import kotlin.math.sqrt
  * G forces (longitudinal/lateral) and motorcycle lean angle can be reported no matter
  * how the phone is mounted.
  *
- *  - "Down" axis: negated low-pass filtered accelerometer (Android reports +g pointing UP
- *    at rest, so gravity points the opposite way).
+ *  - "Down" axis: from the orientation sensor, averaged over the calibration samples. The
+ *    accelerometer alone can't provide it on the move: braking and cornering tilt what it
+ *    reads, and in a balanced turn that always points straight along the bike's own axis.
+ *    It is only used (low-passed) while no orientation is available.
  *  - "Forward" axis: when GNSS reports acceleration/braking above a threshold, the
  *    horizontal component of device acceleration is correlated with the sign of the
  *    speed change and accumulated. Driving one straight with one firm brake/accel is
@@ -22,9 +23,11 @@ import kotlin.math.sqrt
  */
 class MountCalibrator {
 
-    // Gravity low-pass (device frame)
-    private val grav = DoubleArray(3)
-    private var gravInit = false
+    // Direction pointing UP (device frame); any length
+    private val up = DoubleArray(3)
+    private var upInit = false
+    private var hasOrientation = false
+    private val upSum = DoubleArray(3) // weighted sum over the calibration samples
 
     // Forward direction accumulator (device frame, horizontal plane)
     private val fwd = DoubleArray(3)
@@ -38,37 +41,48 @@ class MountCalibrator {
     /** Device->vehicle rotation, row-major: rows = vehicle X (fwd), Y (right), Z (down). */
     val r = DoubleArray(9).also { it[0] = 1.0; it[4] = 1.0; it[8] = 1.0 }
 
+    /** World up in the device frame, from the orientation sensor (last row of device->ENU). */
+    fun onUp(x: Double, y: Double, z: Double) {
+        up[0] = x; up[1] = y; up[2] = z
+        hasOrientation = true
+    }
+
+    /** Fallback for [onUp]: Android's accelerometer reads +g pointing up at rest. */
     fun onAccel(ax: Double, ay: Double, az: Double) {
-        if (!gravInit) {
-            grav[0] = ax; grav[1] = ay; grav[2] = az; gravInit = true
+        if (hasOrientation) return
+        if (!upInit) {
+            up[0] = ax; up[1] = ay; up[2] = az; upInit = true
         } else {
             val k = 0.02
-            grav[0] += k * (ax - grav[0])
-            grav[1] += k * (ay - grav[1])
-            grav[2] += k * (az - grav[2])
+            up[0] += k * (ax - up[0])
+            up[1] += k * (ay - up[1])
+            up[2] += k * (az - up[2])
         }
     }
 
     /**
      * Feed a GNSS-derived longitudinal acceleration (m/s^2, + = speeding up) together
-     * with the concurrent gravity-removed device-frame acceleration.
+     * with the concurrent gravity-removed device-frame acceleration. [gnssLateral] is the
+     * GNSS-derived cornering acceleration: a leaned bike must not define "upright".
      */
-    fun onLongitudinalSample(gnssAccel: Double, linDev: DoubleArray) {
+    fun onLongitudinalSample(gnssAccel: Double, linDev: DoubleArray, gnssLateral: Double = 0.0) {
         if (abs(gnssAccel) < 1.5) return // need a firm accel/brake event
+        if (abs(gnssLateral) > 1.0) return // ... in a straight line
         // Project device accel onto the plane perpendicular to gravity
-        val g = norm(grav) ?: return
+        val g = norm(up) ?: return
         val dot = linDev[0] * g[0] + linDev[1] * g[1] + linDev[2] * g[2]
         val h = doubleArrayOf(linDev[0] - dot * g[0], linDev[1] - dot * g[1], linDev[2] - dot * g[2])
         val sign = if (gnssAccel > 0) 1.0 else -1.0
         val w = abs(gnssAccel)
         fwd[0] += sign * w * h[0]; fwd[1] += sign * w * h[1]; fwd[2] += sign * w * h[2]
+        for (i in 0..2) upSum[i] += w * g[i]
         fwdWeight += w
         progress = (fwdWeight / 30.0).coerceAtMost(1.0).toFloat()
         if (fwdWeight > 30.0) rebuild()
     }
 
     private fun rebuild() {
-        val down = gravityDown() ?: return         // vehicle +Z (down) in device frame
+        val down = norm(upSum)?.negated() ?: return // vehicle +Z (down) in device frame
         val f0 = norm(fwd) ?: return
         // Orthogonalize forward against down
         val d = f0[0] * down[0] + f0[1] * down[1] + f0[2] * down[2]
@@ -82,7 +96,7 @@ class MountCalibrator {
     }
 
     fun resetForward() {
-        fwd.fill(0.0); fwdWeight = 0.0; calibrated = false; progress = 0f
+        fwd.fill(0.0); upSum.fill(0.0); fwdWeight = 0.0; calibrated = false; progress = 0f
     }
 
     /** Rotate a device-frame vector into the vehicle frame [fwd, right, down]. */
@@ -93,20 +107,16 @@ class MountCalibrator {
     )
 
     /**
-     * Lean angle (deg) for motorcycles: angle between current gravity direction and the
-     * calibrated vehicle "down" axis, signed by the lateral component (+ = right lean).
+     * Lean angle (deg) for motorcycles, + = right: roll of the true vertical about the
+     * vehicle's forward axis, so braking dive and slopes (pitch) don't count as lean.
      */
     fun leanAngleDeg(): Double {
         if (!calibrated) return 0.0
-        val g = gravityDown() ?: return 0.0
-        val gv = toVehicle(g)
-        val cosA = gv[2].coerceIn(-1.0, 1.0)
-        val a = Math.toDegrees(acos(cosA))
-        return if (atan2(gv[1], gv[2]) >= 0) a else -a
+        val down = toVehicle(norm(up)?.negated() ?: return 0.0)
+        return Math.toDegrees(atan2(down[1], down[2]))
     }
 
-    /** Unit gravity direction (towards the ground) in device frame. */
-    private fun gravityDown() = norm(grav)?.let { doubleArrayOf(-it[0], -it[1], -it[2]) }
+    private fun DoubleArray.negated() = DoubleArray(size) { -this[it] }
 
     private fun norm(v: DoubleArray): DoubleArray? {
         val n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
