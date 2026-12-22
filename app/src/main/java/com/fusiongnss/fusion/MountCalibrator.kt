@@ -10,7 +10,8 @@ import kotlin.math.sqrt
  * G forces (longitudinal/lateral) and motorcycle lean angle can be reported no matter
  * how the phone is mounted.
  *
- *  - "Down" axis: low-pass filtered accelerometer (gravity direction in device frame).
+ *  - "Down" axis: negated low-pass filtered accelerometer (Android reports +g pointing UP
+ *    at rest, so gravity points the opposite way).
  *  - "Forward" axis: when GNSS reports acceleration/braking above a threshold, the
  *    horizontal component of device acceleration is correlated with the sign of the
  *    speed change and accumulated. Driving one straight with one firm brake/accel is
@@ -67,7 +68,7 @@ class MountCalibrator {
     }
 
     private fun rebuild() {
-        val down = norm(grav) ?: return            // vehicle +Z (down) in device frame
+        val down = gravityDown() ?: return         // vehicle +Z (down) in device frame
         val f0 = norm(fwd) ?: return
         // Orthogonalize forward against down
         val d = f0[0] * down[0] + f0[1] * down[1] + f0[2] * down[2]
@@ -93,16 +94,19 @@ class MountCalibrator {
 
     /**
      * Lean angle (deg) for motorcycles: angle between current gravity direction and the
-     * calibrated vehicle "down" axis, signed by the lateral component.
+     * calibrated vehicle "down" axis, signed by the lateral component (+ = right lean).
      */
     fun leanAngleDeg(): Double {
         if (!calibrated) return 0.0
-        val g = norm(grav) ?: return 0.0
+        val g = gravityDown() ?: return 0.0
         val gv = toVehicle(g)
         val cosA = gv[2].coerceIn(-1.0, 1.0)
         val a = Math.toDegrees(acos(cosA))
         return if (atan2(gv[1], gv[2]) >= 0) a else -a
     }
+
+    /** Unit gravity direction (towards the ground) in device frame. */
+    private fun gravityDown() = norm(grav)?.let { doubleArrayOf(-it[0], -it[1], -it[2]) }
 
     private fun norm(v: DoubleArray): DoubleArray? {
         val n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])

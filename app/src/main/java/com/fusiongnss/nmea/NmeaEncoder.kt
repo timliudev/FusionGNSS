@@ -17,18 +17,27 @@ object NmeaEncoder {
 
     private fun sentence(body: String) = "\$$body*${checksum(body)}\r\n"
 
-    private fun latStr(lat: Double): Pair<String, String> {
-        val a = abs(lat)
-        val deg = a.toInt()
-        val min = (a - deg) * 60.0
-        return String.format(Locale.US, "%02d%07.4f", deg, min) to if (lat >= 0) "N" else "S"
+    private const val UNITS_PER_MIN = 100_000L // 5 decimals of a minute (~2 cm)
+    private const val UNITS_PER_DEG = 60 * UNITS_PER_MIN
+
+    /** (d)ddmm.mmmmm. Rounds once, in integer units, so 59.999999' carries into degrees. */
+    private fun dmStr(value: Double, degDigits: Int): String {
+        val units = Math.round(abs(value) * UNITS_PER_DEG)
+        val rem = units % UNITS_PER_DEG
+        return String.format(
+            Locale.US, "%0${degDigits}d%02d.%05d",
+            units / UNITS_PER_DEG, rem / UNITS_PER_MIN, rem % UNITS_PER_MIN
+        )
     }
 
-    private fun lonStr(lon: Double): Pair<String, String> {
-        val a = abs(lon)
-        val deg = a.toInt()
-        val min = (a - deg) * 60.0
-        return String.format(Locale.US, "%03d%07.4f", deg, min) to if (lon >= 0) "E" else "W"
+    private fun latStr(lat: Double) = dmStr(lat, 2) to if (lat >= 0) "N" else "S"
+
+    private fun lonStr(lon: Double) = dmStr(lon, 3) to if (lon >= 0) "E" else "W"
+
+    /** One-decimal course in [0.0, 359.9]; wraps after rounding so "360.0" never appears. */
+    private fun courseStr(deg: Double): String {
+        val tenths = Math.floorMod(Math.round(deg * 10), 3600L)
+        return String.format(Locale.US, "%d.%d", tenths / 10, tenths % 10)
     }
 
     private fun timeStr(cal: Calendar) = String.format(
@@ -60,9 +69,9 @@ object NmeaEncoder {
         )
         val body = String.format(
             Locale.US,
-            "GPRMC,%s,%s,%s,%s,%s,%s,%.2f,%.1f,%s,,,A",
+            "GPRMC,%s,%s,%s,%s,%s,%s,%.2f,%s,%s,,,A",
             timeStr(cal), if (s.hasFix) "A" else "V", lat, ns, lon, ew,
-            s.speedMs * 1.943844, s.courseDeg, date
+            s.speedMs * 1.943844, courseStr(s.courseDeg), date
         )
         return sentence(body)
     }
@@ -70,8 +79,8 @@ object NmeaEncoder {
     fun vtg(s: FusionState): String {
         val body = String.format(
             Locale.US,
-            "GPVTG,%.1f,T,,M,%.2f,N,%.2f,K,A",
-            s.courseDeg, s.speedMs * 1.943844, s.speedMs * 3.6
+            "GPVTG,%s,T,,M,%.2f,N,%.2f,K,A",
+            courseStr(s.courseDeg), s.speedMs * 1.943844, s.speedMs * 3.6
         )
         return sentence(body)
     }

@@ -22,12 +22,14 @@ import com.fusiongnss.nmea.NmeaLogger
 import com.fusiongnss.nmea.NmeaTcpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -59,16 +61,25 @@ class FusionService : Service() {
 
     private var settings = AppSettings()
 
+    // Touched on the main thread only
+    private var startJob: Job? = null
+    private var collectJob: Job? = null
+    private var tickerJob: Job? = null
+    private val tickLock = Any() // no tick runs once stopFusion() has returned
+
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopFusion()
+            stopForeground(STOP_FOREGROUND_REMOVE) // stopSelf() alone keeps a still-bound service up
             stopSelf()
             return START_NOT_STICKY
         }
         startInForeground()
-        scope.launch {
+        // On Main, like stopFusion(): a stop while settings load cancels this before startFusion()
+        startJob?.cancel()
+        startJob = scope.launch(Dispatchers.Main) {
             settings = SettingsRepository(this@FusionService).settings.first()
             startFusion()
         }
@@ -118,38 +129,41 @@ class FusionService : Service() {
         if (settings.logToFile) logger.start()
 
         // Forward engine state out for the UI
-        scope.launch { eng.state.collect { _fusionState.value = it } }
+        collectJob = scope.launch { eng.state.collect { _fusionState.value = it } }
 
         // Output ticker: 1-25 Hz NMEA generation
-        scope.launch {
+        tickerJob = scope.launch {
             val periodMs = (1000L / settings.outputRateHz).coerceAtLeast(40L)
             var sent = 0
             var windowStart = System.currentTimeMillis()
             var lastNotif = 0L
             var nextTick = android.os.SystemClock.elapsedRealtime()
-            while (_running.value) {
-                val s = eng.state.value
-                if (s.hasFix) {
-                    // Stamp with GNSS UTC extrapolated by the monotonic clock, not system time
-                    val t = eng.utcNowMs()
-                    val sb = StringBuilder()
-                    sb.append(NmeaEncoder.gga(s.copy(timeMs = t)))
-                    sb.append(NmeaEncoder.rmc(s.copy(timeMs = t)))
-                    if (settings.sendVtg) sb.append(NmeaEncoder.vtg(s))
-                    if (settings.sendGsa) sb.append(NmeaEncoder.gsa(s))
-                    val out = sb.toString()
-                    tcpServer.broadcast(out)
-                    if (settings.logToFile) logger.write(out)
-                    sent++
-                }
-                val now = System.currentTimeMillis()
-                if (now - windowStart >= 2000) {
-                    _outputRate.value = sent * 1000.0 / (now - windowStart)
-                    sent = 0; windowStart = now
-                }
-                if (now - lastNotif >= 1000) {
-                    lastNotif = now
-                    updateNotification(s)
+            while (isActive) {
+                synchronized(tickLock) {
+                    if (!isActive) return@synchronized
+                    val s = eng.state.value
+                    if (s.hasFix) {
+                        // Stamp with GNSS UTC extrapolated by the monotonic clock, not system time
+                        val t = eng.utcNowMs()
+                        val sb = StringBuilder()
+                        sb.append(NmeaEncoder.gga(s.copy(timeMs = t)))
+                        sb.append(NmeaEncoder.rmc(s.copy(timeMs = t)))
+                        if (settings.sendVtg) sb.append(NmeaEncoder.vtg(s))
+                        if (settings.sendGsa) sb.append(NmeaEncoder.gsa(s))
+                        val out = sb.toString()
+                        tcpServer.broadcast(out)
+                        if (settings.logToFile) logger.write(out)
+                        sent++
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - windowStart >= 2000) {
+                        _outputRate.value = sent * 1000.0 / (now - windowStart)
+                        sent = 0; windowStart = now
+                    }
+                    if (now - lastNotif >= 1000) {
+                        lastNotif = now
+                        updateNotification(s)
+                    }
                 }
                 // Absolute-deadline scheduling: one late tick doesn't shift the cadence
                 nextTick += periodMs
@@ -171,6 +185,12 @@ class FusionService : Service() {
     }
 
     private fun stopFusion() {
+        startJob?.cancel()
+        startJob = null
+        synchronized(tickLock) { tickerJob?.cancel() }
+        tickerJob = null
+        collectJob?.cancel()
+        collectJob = null
         _running.value = false
         engine?.stop()
         engine = null

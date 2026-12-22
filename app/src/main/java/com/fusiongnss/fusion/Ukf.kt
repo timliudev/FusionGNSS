@@ -60,7 +60,7 @@ class Ukf {
     }
 
     /** Constant-acceleration propagation with NED accel [aN, aE, aD] over dt seconds. */
-    fun predict(accNed: DoubleArray, dt: Double) {
+    fun predict(accNed: DoubleArray, dt: Double, noise: Double = accelNoise) {
         if (dt <= 0 || dt > 0.5) return
         val pts = sigmaPoints()
         for (sp in pts) {
@@ -69,10 +69,10 @@ class Ukf {
                 sp[k + 3, 0] += accNed[k] * dt
             }
         }
-        recombine(pts, processNoise(dt))
+        recombine(pts, processNoise(dt, noise))
     }
 
-    private fun processNoise(dt: Double): Mat {
+    private fun processNoise(dt: Double, accelNoise: Double): Mat {
         val q = Mat(N, N)
         val q2 = accelNoise * dt * dt   // vel variance growth
         val q4 = 0.25 * accelNoise * dt * dt * dt * dt
@@ -135,7 +135,11 @@ class Ukf {
      * Measurement model is identity over the state (loosely-coupled), run through the
      * unscented transform.
      */
-    fun update(z: DoubleArray, rPos: Double, rVel: Double) {
+    fun update(z: DoubleArray, rPos: Double, rVel: Double) =
+        update(z, DoubleArray(N) { if (it < 3) rPos else rVel })
+
+    /** As above with one variance per component; a huge value marks it as not measured. */
+    fun update(z: DoubleArray, rDiag: DoubleArray) {
         val pts = sigmaPoints()
         val m = 6
         // Predicted measurement mean (h(x) = x here)
@@ -143,7 +147,7 @@ class Ukf {
         for (i in pts.indices) for (r in 0 until m) zPred[r, 0] += wm[i] * pts[i][r, 0]
 
         val r = Mat(m, m)
-        for (k in 0..2) { r[k, k] = rPos; r[k + 3, k + 3] = rVel }
+        for (k in 0 until m) r[k, k] = rDiag[k]
 
         val pzz = r.copy()
         val pxz = Mat(N, m)

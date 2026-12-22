@@ -20,7 +20,8 @@ class NmeaLogger(context: Context) {
         if (writer != null) return
         val name = "nmea_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".log"
         currentFile = File(dir, name)
-        writer = BufferedWriter(FileWriter(currentFile))
+        // Append: a stop/start within the same second reuses the name and must not truncate it.
+        writer = BufferedWriter(FileWriter(currentFile, true))
     }
 
     @Synchronized

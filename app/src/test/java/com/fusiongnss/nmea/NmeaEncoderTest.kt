@@ -30,13 +30,44 @@ class NmeaEncoderTest {
     @Test fun ggaFields() {
         val f = NmeaEncoder.gga(st).substringBefore('*').split(',')
         assertEquals("\$GPGGA", f[0])
-        assertEquals("2501.9800", f[2]); assertEquals("N", f[3])
-        assertEquals("12133.9240", f[4]); assertEquals("E", f[5])
+        assertEquals("2501.98000", f[2]); assertEquals("N", f[3])
+        assertEquals("12133.92400", f[4]); assertEquals("E", f[5])
         assertEquals("1", f[6])
     }
 
     @Test fun rmcStatusAndHemisphere() {
         val f = NmeaEncoder.rmc(st.copy(hasFix = false, lat = -10.5, lon = -70.25)).substringBefore('*').split(',')
         assertEquals("V", f[2]); assertEquals("S", f[4]); assertEquals("W", f[6])
+    }
+
+    private fun fields(s: String) = s.substringBefore('*').split(',')
+
+    @Test fun minutesCarryIntoDegreesInAllHemispheres() {
+        val lat = 33 + 59.999999 / 60
+        val lon = 118 + 59.999999 / 60
+        for (sign in listOf(1, -1)) {
+            val p = st.copy(lat = sign * lat, lon = sign * lon)
+            val gga = NmeaEncoder.gga(p)
+            val rmc = NmeaEncoder.rmc(p)
+            verify(gga); verify(rmc)
+            assertEquals("3400.00000", fields(gga)[2])
+            assertEquals(if (sign > 0) "N" else "S", fields(gga)[3])
+            assertEquals("11900.00000", fields(gga)[4])
+            assertEquals(if (sign > 0) "E" else "W", fields(gga)[5])
+            assertEquals("3400.00000", fields(rmc)[3])
+            assertEquals("11900.00000", fields(rmc)[5])
+        }
+    }
+
+    @Test fun courseWrapsAtNorth() {
+        for ((input, expected) in listOf(359.97 to "0.0", 360.0 to "0.0", 359.94 to "359.9", 0.04 to "0.0")) {
+            val p = st.copy(courseDeg = input)
+            assertEquals(expected, fields(NmeaEncoder.rmc(p))[8])
+            assertEquals(expected, fields(NmeaEncoder.vtg(p))[1])
+        }
+    }
+
+    @Test fun knownChecksum() {
+        assertEquals("\$GPVTG,90.0,T,,M,19.44,N,36.00,K,A*39\r\n", NmeaEncoder.vtg(st))
     }
 }

@@ -1,13 +1,30 @@
-# 進度筆記（2026-12-21 04:47，週額度重置前收尾）
+# 進度筆記（2026-12-22）
 
-## 本次完成
-- Gradle wrapper 升到 9.5.0，並補上 gradlew / gradlew.bat / gradle-wrapper.jar
-- 加 JVM 單元測試依賴 `junit:junit:4.13.2`，以及 4 個測試檔：
-  `app/src/test/java/com/fusiongnss/{fusion/GeoTest,MatTest,UkfTest,nmea/NmeaEncoderTest}.kt`
-- 比對 testfiles 兩份 NMEA（報告在 testfiles/compare_report.md，testfiles 不進 git）
+## 已完成
+- Gradle 9.5.0 wrapper；`./gradlew assembleDebug testDebugUnitTest` 通過，54 個單元測試
+- 融合邏輯抽成不依賴 Android 的 `fusion/FusionCore.kt`，用 `DriveSim`（測試碼）模擬整趟行程驗證：
+  - 輸出改為「濾波器位置＋衰減偏移」，沒有固定落後也不會跳點；停車時仍會收斂
+  - GNSS 延遲補償、離群值抑制、斷訊與無 IMU 時的等速推進
+  - 加速度偏差改在手機座標學習；套用磁偏角；缺高度／速度／航向的定位不再當成 0
+  - 高度改為海拔（由接收機 GGA 取大地水準面差；取不到時仍是橢球高）
+  - IMU 雜訊改為每秒固定值，不隨取樣率變，降低羅盤偏差的影響
+- NMEA：修掉 60 分進位與航向 360.0，座標精度提高到 5 位小數
+- TCP：每個客戶端獨立佇列，卡住的客戶端不再拖住輸出；修掉反覆啟停殘留的背景工作與通知
+- 左右 G 值方向修正；FSensor 選項改為正確解讀角度（原本誤當四元數）
 
-## 未完成／未驗證
-- 04:53 已驗證：`./gradlew assembleDebug testDebugUnitTest` 在 Gradle 9.5.0 下 BUILD SUCCESSFUL，單元測試全過
-- NMEA 比對用的是 2026-06-12 07:17 錄的 log，早於修漂移／跳點的 commit caa657a（09:32）。
-  舊 log 顯示：靜止時位置散佈 p95 5.3 m（原始 1.3 m），最大跳點 63.6 m，航向比原始穩。
-  要錄一份新 log 重比，才知道 caa657a 有沒有效
+模擬結果，舊版 → 新版（模擬值，不是實車）：
+定速落後 12.18 → 0.06 m、位置 RMS 9.48 → 0.66 m、靜止漂移 1.55 → 0.30 m、
+50 m 離群值最大誤差 13.7 → 0.94 m。羅盤偏 10° 最大誤差 19 → 2.9 m、偏 30° 32 → 8.3 m
+
+## 需要實機確認
+- 錄一份新 log 與原始 GNSS 比對（testfiles 的舊 log 早於 caa657a，不能用來評估）
+- `Location.elapsedRealtimeNanos` 是否準確（延遲補償依賴它）
+- Fused 模式下 NMEA 回呼是否有來（否則高度是橢球高）
+- 機車怠速震動超過 0.4 m/s² 時不會判定為靜止
+- FSensor 選項的方向；起始姿態可能得到 NaN 而一直沒有輸出姿態
+
+## 已知限制（未改）
+- 傾角用低通加速度計計算，過彎時趨近 0，煞車與坡度也會算進去；要改用姿態感測器
+- 安裝校正在急加速／急煞當下取重力方向，軸會略偏
+- 定位中斷後 `hasFix` 不會變回 false
+- 斷線的 TCP 客戶端要到下次寫入失敗才會從計數移除
